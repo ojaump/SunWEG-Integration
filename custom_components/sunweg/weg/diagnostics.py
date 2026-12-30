@@ -9,9 +9,10 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
+from ..const import CONF_TOKEN
 from .coordinator import SunWegConfigEntry
 
-TO_REDACT = {CONF_PASSWORD, CONF_USERNAME, "serial", "esn", "Inversor"}
+TO_REDACT = {CONF_PASSWORD, CONF_USERNAME, CONF_TOKEN, "serial", "esn", "Inversor"}
 
 
 async def async_get_config_entry_diagnostics(
