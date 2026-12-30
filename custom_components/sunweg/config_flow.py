@@ -13,6 +13,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -41,6 +42,7 @@ from .const import (
     CONF_PLANTS,
     CONF_PROVIDER,
     CONF_SCAN_INTERVAL,
+    CONF_TOKEN,
     DOMAIN,
     PROVIDER_HUAWEI,
     PROVIDER_WEG,
@@ -52,7 +54,14 @@ from .huawei.api import (
     FusionSolarConnectionError,
 )
 from .weg import const as weg_const
-from .weg.api import SunWegAuthError, SunWegClient, SunWegConnectionError
+from .weg.api import (
+    SunWegAuthError,
+    SunWegClient,
+    SunWegConnectionError,
+    SunWegMfaInvalid,
+    SunWegMfaRequired,
+    SunWegTermsRequired,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +71,15 @@ CONNECTION_ERRORS = (SunWegConnectionError, FusionSolarConnectionError)
 
 _PASSWORD = TextSelector(
     TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+)
+
+CONF_CODE = "code"
+MFA_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_CODE): TextSelector(
+            TextSelectorConfig(autocomplete="one-time-code")
+        )
+    }
 )
 
 WEG_SCHEMA = vol.Schema(
@@ -154,12 +172,17 @@ def _options_from(provider: str, user_input: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _async_authenticate(
-    hass: HomeAssistant, provider: str, data: Mapping[str, Any]
-) -> tuple[str | None, dict[str, str]]:
-    """Sign in and list the plants, as (unique id, {plant key: name}).
+    hass: HomeAssistant,
+    provider: str,
+    data: Mapping[str, Any],
+    code: str | None = None,
+) -> tuple[str | None, dict[str, str], str | None]:
+    """Sign in and list the plants, as (unique id, {plant key: name}, token).
 
     The plant key is what ends up in the options and in every unique id, so it
     is kept as a string for both clouds even though WEG numbers its plants.
+    The token is the session to store, and is None for accounts that can be
+    signed in to without a verification code.
     """
     username = data[CONF_USERNAME]
     password = data[CONF_PASSWORD]
@@ -172,15 +195,20 @@ async def _async_authenticate(
         try:
             client = FusionSolarClient(session, host, username, password)
             await client.login()
-            return f"{host}:{username}", await client.async_list_plants()
+            return f"{host}:{username}", await client.async_list_plants(), None
         finally:
             session.detach()
 
-    weg_client = SunWegClient(async_get_clientsession(hass), username, password)
-    await weg_client.login()
+    stored = data.get(CONF_TOKEN)
+    weg_client = SunWegClient(
+        async_get_clientsession(hass), username, password, token=stored
+    )
+    if code or not stored:
+        await weg_client.login(code)
     plants = await weg_client.async_list_plants()
     unique_id = None if weg_client.user_id is None else str(weg_client.user_id)
-    return unique_id, {str(key): name for key, name in plants.items()}
+    token = weg_client.token if code or stored else None
+    return unique_id, {str(key): name for key, name in plants.items()}, token
 
 
 class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -193,6 +221,60 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
         self._provider: str = PROVIDER_WEG
         self._credentials: dict[str, Any] = {}
         self._plants: dict[str, str] = {}
+        self._token: str | None = None
+
+    async def async_step_mfa(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the code SunWEG sent, and finish signing in with it."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            try:
+                unique_id, self._plants, self._token = await _async_authenticate(
+                    self.hass,
+                    self._provider,
+                    self._credentials,
+                    code=user_input[CONF_CODE].strip(),
+                )
+            except SunWegMfaInvalid:
+                errors["base"] = "invalid_code"
+            except SunWegTermsRequired:
+                errors["base"] = "terms_required"
+            except AUTH_ERRORS:
+                errors["base"] = "invalid_auth"
+            except CONNECTION_ERRORS:
+                errors["base"] = "cannot_connect"
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Unexpected error during verification")
+                errors["base"] = "unknown"
+            else:
+                if self.source == SOURCE_REAUTH:
+                    return self._finish_reauth()
+                return await self._async_signed_in(unique_id)
+
+        return self.async_show_form(
+            step_id="mfa", data_schema=MFA_SCHEMA, errors=errors
+        )
+
+    async def _async_signed_in(self, unique_id: str | None) -> ConfigFlowResult:
+        """Move on to the plant selection."""
+        if unique_id is not None:
+            await self.async_set_unique_id(unique_id)
+            self._abort_if_unique_id_configured()
+        if not self._plants:
+            return self.async_abort(reason="no_plants")
+        return await self.async_step_plants()
+
+    def _finish_reauth(self) -> ConfigFlowResult:
+        """Store the new password and session, and reload the entry."""
+        updates = {CONF_PASSWORD: self._credentials[CONF_PASSWORD]}
+        if self._provider == PROVIDER_WEG:
+            # None when verification was turned off, which drops the old one.
+            updates[CONF_TOKEN] = self._token
+        return self.async_update_reload_and_abort(
+            self._get_reauth_entry(), data_updates=updates
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -228,9 +310,15 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
             if host := self._credentials.get(huawei_const.CONF_HOST):
                 self._credentials[huawei_const.CONF_HOST] = host.rstrip("/")
             try:
-                unique_id, self._plants = await _async_authenticate(
-                    self.hass, provider, self._credentials
+                unique_id, self._plants, self._token = await _async_authenticate(
+                    self.hass,
+                    provider,
+                    self._credentials,
                 )
+            except SunWegMfaRequired:
+                return await self.async_step_mfa()
+            except SunWegTermsRequired:
+                errors["base"] = "terms_required"
             except AUTH_ERRORS:
                 errors["base"] = "invalid_auth"
             except CONNECTION_ERRORS:
@@ -239,12 +327,7 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error during login")
                 errors["base"] = "unknown"
             else:
-                if unique_id is not None:
-                    await self.async_set_unique_id(unique_id)
-                    self._abort_if_unique_id_configured()
-                if not self._plants:
-                    return self.async_abort(reason="no_plants")
-                return await self.async_step_plants()
+                return await self._async_signed_in(unique_id)
 
         return self.async_show_form(step_id=provider, data_schema=schema, errors=errors)
 
@@ -253,9 +336,12 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Pick which plants to create entities for."""
         if user_input is not None:
+            data = {CONF_PROVIDER: self._provider, **self._credentials}
+            if self._token is not None:
+                data[CONF_TOKEN] = self._token
             return self.async_create_entry(
                 title=self._credentials[CONF_USERNAME],
-                data={CONF_PROVIDER: self._provider, **self._credentials},
+                data=data,
                 options=_options_from(self._provider, user_input),
             )
 
@@ -270,6 +356,8 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle a credential or session failure at runtime."""
         self._provider = entry_data.get(CONF_PROVIDER, PROVIDER_WEG)
         self._credentials = dict(entry_data)
+        # The stored session is the one that just failed.
+        self._credentials.pop(CONF_TOKEN, None)
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -279,13 +367,18 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            password = user_input[CONF_PASSWORD]
+            if password := user_input.get(CONF_PASSWORD):
+                self._credentials[CONF_PASSWORD] = password
             try:
-                await _async_authenticate(
+                _, _, self._token = await _async_authenticate(
                     self.hass,
                     self._provider,
-                    {**self._credentials, CONF_PASSWORD: password},
+                    self._credentials,
                 )
+            except SunWegMfaRequired:
+                return await self.async_step_mfa()
+            except SunWegTermsRequired:
+                errors["base"] = "terms_required"
             except AUTH_ERRORS:
                 errors["base"] = "invalid_auth"
             except CONNECTION_ERRORS:
@@ -294,13 +387,11 @@ class SunWegConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error during reauth")
                 errors["base"] = "unknown"
             else:
-                return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(), data_updates={CONF_PASSWORD: password}
-                )
+                return self._finish_reauth()
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): _PASSWORD}),
+            data_schema=vol.Schema({vol.Optional(CONF_PASSWORD): _PASSWORD}),
             description_placeholders={
                 CONF_USERNAME: self._credentials.get(CONF_USERNAME, "")
             },
@@ -329,7 +420,7 @@ class SunWegOptionsFlow(OptionsFlow):
 
         errors: dict[str, str] = {}
         try:
-            _, plants = await _async_authenticate(self.hass, provider, entry.data)
+            _, plants, _ = await _async_authenticate(self.hass, provider, entry.data)
         except (*AUTH_ERRORS, *CONNECTION_ERRORS):
             # Offer the plants already configured rather than blocking a change
             # of interval while the cloud is unreachable.

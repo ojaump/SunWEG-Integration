@@ -25,6 +25,8 @@ The first step asks which cloud your inverters report to:
 | **WEG** | Sign in with the email and password you use on sun.weg.net. |
 | **Huawei** | Sign in with your FusionSolar portal username and password, and give the **server** your account lives on. FusionSolar is sharded by region, and an account only exists on one shard — use the host your browser shows once you are signed in, e.g. `https://intl.fusionsolar.huawei.com` or `https://eu5.fusionsolar.huawei.com`. |
 
+If the WEG account has two-step verification on, the next step asks for the code SunWEG sends you. The session is then stored, so restarting Home Assistant does not ask for another one. When it expires, Home Assistant asks you to sign in again.
+
 Then pick the plants to monitor and the update interval. Everything is changeable later under the integration's **Configure** button.
 
 | Interval | WEG | Huawei |
@@ -133,7 +135,7 @@ Both providers use the private API behind the vendor's own web app. Neither is a
 - Run-state and status values come back in the account's portal language, not Home Assistant's.
 - Battery flow sensors are wired to the documented charge/discharge labels but were not verified against a real storage plant.
 
-Credentials are stored by Home Assistant in the config entry; the integration signs in again automatically when the token or session expires.
+Credentials are stored by Home Assistant in the config entry; the integration signs in again automatically when the token or session expires. The exception is a WEG account with two-step verification, which needs a new code from you.
 
 ## Layout
 

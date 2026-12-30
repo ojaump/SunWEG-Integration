@@ -31,6 +31,18 @@ class SunWegAuthError(SunWegError):
     """Credentials were rejected."""
 
 
+class SunWegMfaRequired(SunWegAuthError):
+    """The account needs a verification code to sign in."""
+
+
+class SunWegMfaInvalid(SunWegAuthError):
+    """The verification code was wrong, expired or unavailable."""
+
+
+class SunWegTermsRequired(SunWegAuthError):
+    """New terms have to be accepted on sun.weg.net first."""
+
+
 class SunWegConnectionError(SunWegError):
     """The API could not be reached or returned garbage."""
 
@@ -168,14 +180,24 @@ class SunWegClient:
     """Talks to the SunWEG API, holding on to a token between calls."""
 
     def __init__(
-        self, session: aiohttp.ClientSession, username: str, password: str
+        self,
+        session: aiohttp.ClientSession,
+        username: str,
+        password: str,
+        token: str | None = None,
     ) -> None:
-        """Initialise the client."""
+        """Initialise the client.
+
+        Pass a token only for accounts with two-step verification. The client
+        then never signs in by itself, since that would just send the user a
+        code nobody asked for.
+        """
         self._session = session
         self._username = username
         self._password = password
-        self._token: str | None = None
-        self._token_expires: datetime | None = None
+        self._token = token
+        self._token_expires = self._token_expiry(token) if token else None
+        self._interactive_login = token is not None
         self._login_lock = asyncio.Lock()
         self.user_id: int | None = None
 
@@ -193,14 +215,26 @@ class SunWegClient:
         except (IndexError, KeyError, ValueError, TypeError, binascii.Error):
             return None
 
-    async def login(self) -> None:
-        """Exchange the credentials for a token."""
+    @property
+    def token(self) -> str | None:
+        """The current session token."""
+        return self._token
+
+    async def login(self, code: str | None = None) -> None:
+        """Exchange the credentials for a token.
+
+        With two-step verification on, the first call sends the user a code and
+        is answered with `mfa_required`. The same call is then repeated with
+        the code, which is what the web app does.
+        """
         payload = {
             "usuario": self._username,
             "senha": self._password,
             "rememberMe": True,
             "aceito": False,
         }
+        if code:
+            payload["mfaCode"] = code
         try:
             async with self._session.post(
                 f"{API_BASE}/login/autenticacao",
@@ -221,6 +255,15 @@ class SunWegClient:
 
         # A wrong password comes back as HTTP 200 with success=false, so the
         # status code alone is not enough to tell auth failures apart.
+        if not data.get("success"):
+            if data.get("erro") in ("mfa_invalid_code", "codigo_indisponivel"):
+                raise SunWegMfaInvalid(data["erro"])
+            if data.get("mfa_required"):
+                if code:
+                    raise SunWegMfaInvalid("Code not accepted")
+                raise SunWegMfaRequired("Verification code required")
+            if data.get("aceitar_termos"):
+                raise SunWegTermsRequired("Terms have to be accepted")
         if not data.get("success") or not (token := data.get("token")):
             raise SunWegAuthError(f"Login failed: {data.get('erro', 'unknown error')}")
 
@@ -249,6 +292,8 @@ class SunWegClient:
                     return
             elif not self._token_is_stale():
                 return
+            if self._interactive_login:
+                raise SunWegMfaRequired("Session expired, a new code is needed")
             await self.login()
 
     async def _request(self, path: str, params: dict[str, Any]) -> dict[str, Any]:

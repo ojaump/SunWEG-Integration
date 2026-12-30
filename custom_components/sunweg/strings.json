@@ -37,16 +37,25 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate",
-        "description": "The password for {username} was rejected. Enter it again.",
+        "description": "The session for {username} expired or was rejected. Leave the password blank to use the stored one. If the account uses two-step verification, the code is asked for next.",
         "data": {
           "password": "Password"
+        }
+      },
+      "mfa": {
+        "title": "Verification code",
+        "description": "SunWEG asked for a verification code. Enter the 6 digits you received by email or from your authenticator app.",
+        "data": {
+          "code": "Code"
         }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect.",
       "invalid_auth": "Invalid username or password.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "invalid_code": "Invalid or expired code.",
+      "terms_required": "SunWEG has new terms to accept. Sign in on sun.weg.net, accept them, and try again."
     },
     "abort": {
       "already_configured": "This account is already configured.",

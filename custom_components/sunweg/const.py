@@ -16,6 +16,9 @@ PROVIDER_HUAWEI: Final = "huawei"
 
 CONF_PLANTS: Final = "plants"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
+# The WEG session, stored only for accounts that need a verification code to
+# sign in: those cannot be signed in to again without the user.
+CONF_TOKEN: Final = "token"
 
 
 def is_huawei(entry: ConfigEntry) -> bool:

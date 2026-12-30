@@ -37,16 +37,25 @@
       },
       "reauth_confirm": {
         "title": "Autenticar novamente",
-        "description": "A senha de {username} foi recusada. Digite-a novamente.",
+        "description": "A sessão de {username} expirou ou foi recusada. Deixe a senha em branco para usar a que já está salva. Se a conta usa verificação em duas etapas, o código será pedido em seguida.",
         "data": {
           "password": "Senha"
+        }
+      },
+      "mfa": {
+        "title": "Código de verificação",
+        "description": "O SunWEG pediu um código de verificação. Digite os 6 números recebidos por e-mail ou mostrados no aplicativo autenticador.",
+        "data": {
+          "code": "Código"
         }
       }
     },
     "error": {
       "cannot_connect": "Falha ao conectar.",
       "invalid_auth": "Usuário ou senha inválidos.",
-      "unknown": "Erro inesperado."
+      "unknown": "Erro inesperado.",
+      "invalid_code": "Código inválido ou vencido.",
+      "terms_required": "O SunWEG tem novos termos para aceitar. Entre em sun.weg.net, aceite-os e tente de novo."
     },
     "abort": {
       "already_configured": "Esta conta já está configurada.",

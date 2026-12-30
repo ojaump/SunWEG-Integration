@@ -39,7 +39,7 @@ def _patch_client(unique_id="15510", **kwargs):
     """Patch out the login + plant listing the flow performs."""
     return patch(
         "custom_components.sunweg.config_flow._async_authenticate",
-        new=AsyncMock(return_value=(unique_id, PLANTS), **kwargs),
+        new=AsyncMock(return_value=(unique_id, PLANTS, None), **kwargs),
     )
 
 
